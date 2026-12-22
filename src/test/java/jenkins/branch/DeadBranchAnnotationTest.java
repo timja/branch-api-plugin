@@ -10,7 +10,10 @@ import static org.hamcrest.Matchers.nullValue;
 import com.cloudbees.hudson.plugins.folder.computed.DefaultOrphanedItemStrategy;
 import hudson.model.FreeStyleBuild;
 import hudson.model.FreeStyleProject;
+import hudson.model.User;
 import integration.harness.BasicMultiBranchProject;
+import java.util.Map;
+import jenkins.model.experimentalflags.UserExperimentalFlagsProperty;
 import jenkins.scm.impl.mock.MockSCMController;
 import jenkins.scm.impl.mock.MockSCMDiscoverBranches;
 import jenkins.scm.impl.mock.MockSCMSource;
@@ -26,7 +29,7 @@ import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 class DeadBranchAnnotationTest {
 
     private static final String NEW_BUILD_PAGE_DEFAULT = "new-build-page.flag.defaultValue";
-    private static final String NEW_JOB_PAGE_DEFAULT = "new-job-page.flag.defaultValue";
+    private static final String CLASSIC_USER = "classic";
 
     private JenkinsRule r;
 
@@ -38,14 +41,12 @@ class DeadBranchAnnotationTest {
     @AfterEach
     void tearDown() {
         System.clearProperty(NEW_BUILD_PAGE_DEFAULT);
-        System.clearProperty(NEW_JOB_PAGE_DEFAULT);
     }
 
     @Test
     void newJobPageMarksDeadBranch() throws Exception {
         try (MockSCMController c = MockSCMController.create()) {
             BasicMultiBranchProject prj = projectWithDeadBranch(c, new DefaultOrphanedItemStrategy(false, "", ""));
-            System.setProperty(NEW_JOB_PAGE_DEFAULT, "true");
 
             DomNode annotations = annotations(prj.getItem("feature").getUrl());
             assertThat(annotations, notNullValue());
@@ -75,7 +76,6 @@ class DeadBranchAnnotationTest {
     void describesRetainedNumberOfDeadBranches() throws Exception {
         try (MockSCMController c = MockSCMController.create()) {
             BasicMultiBranchProject prj = projectWithDeadBranch(c, new DefaultOrphanedItemStrategy(true, "", "3"));
-            System.setProperty(NEW_JOB_PAGE_DEFAULT, "true");
 
             DomNode annotations = annotations(prj.getItem("feature").getUrl());
             assertThat(annotations.getTextContent(), containsString("3 most recently built"));
@@ -88,7 +88,14 @@ class DeadBranchAnnotationTest {
             BasicMultiBranchProject prj = projectWithDeadBranch(c, new DefaultOrphanedItemStrategy(false, "", ""));
             FreeStyleProject feature = prj.getItem("feature");
 
-            String jobPage = page(feature.getUrl()).getWebResponse().getContentAsString();
+            r.jenkins.setSecurityRealm(r.createDummySecurityRealm());
+            User.getById(CLASSIC_USER, true)
+                    .addProperty(new UserExperimentalFlagsProperty(Map.of("new-job-page.flag", "false")));
+            String jobPage;
+            try (JenkinsRule.WebClient wc =
+                    r.createWebClient().withJavaScriptEnabled(false).login(CLASSIC_USER)) {
+                jobPage = wc.goTo(feature.getUrl()).getWebResponse().getContentAsString();
+            }
             assertThat(jobPage, containsString("line-through"));
             assertThat(jobPage, not(containsString("app-annotations")));
             String buildPage = page(feature.getLastBuild().getUrl()).getWebResponse().getContentAsString();
