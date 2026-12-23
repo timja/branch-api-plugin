@@ -3,12 +3,10 @@ package jenkins.branch;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
-import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
 import com.cloudbees.hudson.plugins.folder.computed.DefaultOrphanedItemStrategy;
-import hudson.model.FreeStyleBuild;
 import hudson.model.FreeStyleProject;
 import hudson.model.User;
 import integration.harness.BasicMultiBranchProject;
@@ -19,16 +17,14 @@ import jenkins.scm.impl.mock.MockSCMDiscoverBranches;
 import jenkins.scm.impl.mock.MockSCMSource;
 import org.htmlunit.html.DomNode;
 import org.htmlunit.html.HtmlPage;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 @WithJenkins
-class DeadBranchAnnotationTest {
+class DeadBranchDisabledReasonTest {
 
-    private static final String NEW_BUILD_PAGE_DEFAULT = "new-build-page.flag.defaultValue";
     private static final String CLASSIC_USER = "classic";
 
     private JenkinsRule r;
@@ -38,37 +34,39 @@ class DeadBranchAnnotationTest {
         r = rule;
     }
 
-    @AfterEach
-    void tearDown() {
-        System.clearProperty(NEW_BUILD_PAGE_DEFAULT);
-    }
-
     @Test
-    void newJobPageMarksDeadBranch() throws Exception {
+    void disabledBannerSaysBranchNoLongerExists() throws Exception {
         try (MockSCMController c = MockSCMController.create()) {
             BasicMultiBranchProject prj = projectWithDeadBranch(c, new DefaultOrphanedItemStrategy(false, "", ""));
 
-            DomNode annotations = annotations(prj.getItem("feature").getUrl());
-            assertThat(annotations, notNullValue());
-            assertThat(annotations.getTextContent(), containsString("This branch no longer exists"));
-            assertThat(annotations.getTextContent(), containsString("It is not built again"));
-            assertThat(annotations.getTextContent(), containsString("Jenkins keeps it and its builds"));
-            assertThat(annotations(prj.getItem("master").getUrl()), nullValue());
+            DomNode reasons = reasons(prj.getItem("feature").getUrl());
+            assertThat(reasons, notNullValue());
+            assertThat(reasons.getTextContent(), containsString("This branch no longer exists"));
+            assertThat(reasons.getTextContent(), containsString("It is not built again"));
+            assertThat(reasons.getTextContent(), containsString("Jenkins keeps it and its builds"));
         }
     }
 
     @Test
-    void newBuildPageMarksBuildOfDeadBranch() throws Exception {
+    void disabledBannerOfLiveBranchHasNoReason() throws Exception {
+        try (MockSCMController c = MockSCMController.create()) {
+            BasicMultiBranchProject prj = projectWithDeadBranch(c, new DefaultOrphanedItemStrategy(false, "", ""));
+            FreeStyleProject master = prj.getItem("master");
+            master.disable();
+
+            HtmlPage page = page(master.getUrl());
+            assertThat(page.getElementById("disabled-banner"), notNullValue());
+            assertThat(page.querySelector(".app-disabled-banner__reason"), nullValue());
+        }
+    }
+
+    @Test
+    void describesDeletionAfterDays() throws Exception {
         try (MockSCMController c = MockSCMController.create()) {
             BasicMultiBranchProject prj = projectWithDeadBranch(c, new DefaultOrphanedItemStrategy(true, "7", ""));
-            System.setProperty(NEW_BUILD_PAGE_DEFAULT, "true");
 
-            FreeStyleBuild build = prj.getItem("feature").getLastBuild();
-            DomNode annotations = annotations(build.getUrl());
-            assertThat(annotations, notNullValue());
-            assertThat(annotations.getTextContent(), containsString("This branch no longer exists"));
-            assertThat(annotations.getTextContent(), containsString("more than 7 days"));
-            assertThat(annotations(prj.getItem("master").getLastBuild().getUrl()), nullValue());
+            DomNode reasons = reasons(prj.getItem("feature").getUrl());
+            assertThat(reasons.getTextContent(), containsString("more than 7 days"));
         }
     }
 
@@ -77,13 +75,13 @@ class DeadBranchAnnotationTest {
         try (MockSCMController c = MockSCMController.create()) {
             BasicMultiBranchProject prj = projectWithDeadBranch(c, new DefaultOrphanedItemStrategy(true, "", "3"));
 
-            DomNode annotations = annotations(prj.getItem("feature").getUrl());
-            assertThat(annotations.getTextContent(), containsString("3 most recently built"));
+            DomNode reasons = reasons(prj.getItem("feature").getUrl());
+            assertThat(reasons.getTextContent(), containsString("3 most recently built"));
         }
     }
 
     @Test
-    void classicPagesKeepStrikeThrough() throws Exception {
+    void classicPagesKeepStrikeThroughAndNoticeSaysBranchNoLongerExists() throws Exception {
         try (MockSCMController c = MockSCMController.create()) {
             BasicMultiBranchProject prj = projectWithDeadBranch(c, new DefaultOrphanedItemStrategy(false, "", ""));
             FreeStyleProject feature = prj.getItem("feature");
@@ -91,16 +89,16 @@ class DeadBranchAnnotationTest {
             r.jenkins.setSecurityRealm(r.createDummySecurityRealm());
             User.getById(CLASSIC_USER, true)
                     .addProperty(new UserExperimentalFlagsProperty(Map.of("new-job-page.flag", "false")));
-            String jobPage;
             try (JenkinsRule.WebClient wc =
                     r.createWebClient().withJavaScriptEnabled(false).login(CLASSIC_USER)) {
-                jobPage = wc.goTo(feature.getUrl()).getWebResponse().getContentAsString();
+                HtmlPage jobPage = wc.goTo(feature.getUrl());
+                assertThat(jobPage.getWebResponse().getContentAsString(), containsString("line-through"));
+                DomNode notice = jobPage.querySelector(".warning");
+                assertThat(notice, notNullValue());
+                assertThat(notice.getTextContent(), containsString("This branch no longer exists"));
             }
-            assertThat(jobPage, containsString("line-through"));
-            assertThat(jobPage, not(containsString("app-annotations")));
             String buildPage = page(feature.getLastBuild().getUrl()).getWebResponse().getContentAsString();
             assertThat(buildPage, containsString("line-through"));
-            assertThat(buildPage, not(containsString("app-annotations")));
         }
     }
 
@@ -125,8 +123,8 @@ class DeadBranchAnnotationTest {
         return prj;
     }
 
-    private DomNode annotations(String url) throws Exception {
-        return page(url).querySelector(".app-annotations");
+    private DomNode reasons(String url) throws Exception {
+        return page(url).querySelector("#disabled-banner .app-disabled-banner__reason");
     }
 
     private HtmlPage page(String url) throws Exception {
